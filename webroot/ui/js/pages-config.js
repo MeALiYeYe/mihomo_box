@@ -337,15 +337,14 @@ const TUN_SECTIONS = [
 ];
 
 // ============================================================
-// eBPF 透明入站（liuran001 内核专属）
+// eBPF 透明入站（liuran001 内核专属）—— 顶层 `ebpf:` 配置块，与 `tun:` 平级
 // ============================================================
-// 键序与 liuran001/mihomo Alpha docs/ebpf-inbound.md「Configuration」示例一致：
-// name → type →（可选顶层键）→ local → shared。
-// 角色启用一律写 local.enable / shared.enable，不再产出 mode：内核的
-// normalizeModeWithEnabled 两者只能二选一，面板统一用 enable 这一套。
+// 新版内核把 eBPF 从 listeners[].type=ebpf 提到顶层 `ebpf:`（像 tun: 一样）。
+// 面板以顶层对象 state.cfg.ebpf 为准：读到旧 listeners 条目时迁移到顶层并移除旧条目。
+// 角色启用一律写 local.enable / shared.enable；顶层 enable 是整块的总开关
+// （内核 ebpfSectionEnabled：false 时完全不创建入站，参数原样保留）。
 const EBPF_TPL = () => ({
-  name: 'ebpf-in',
-  type: 'ebpf',
+  enable: true,                        // 顶层总开关：false = 停用整个 eBPF 入站
   // network / udp-timeout / tc-priority / bypass-rule-set（顶层与 local·shared 各自的）/ bypass-tun-direct /
   // fakeip-icmp / local·shared 的 dns-mode / ipv6 / bypass-private-address / bypass-exclude /
   // shared.allow-default-upstream 均不预写：
@@ -358,13 +357,15 @@ const EBPF_TPL = () => ({
 });
 
 // 配置面字段表：顺序 1:1 对齐分支文档 docs/ebpf-inbound.md 的 YAML 示例，
-// 便于「照着文档逐条对」；custom 项由 renderEbpfCore 里的专用行渲染（值不是简单标量）。
+// 便于「照着文档逐条对」；custom 项由 renderEbpfFields 里的专用行渲染（值不是简单标量）。
 // export 供 node 端提取测试（字段表纯数据 + 纯异步取数函数，无 DOM 依赖）。
 export const EBPF_SECTIONS = [
-  { title: '基础（listeners[].type=ebpf）', fields: [
+  { title: '基础（顶层 ebpf）', fields: [
     { custom: 'ebpf.master' },
-    { path: 'name', label: '名称 name', type: 'text', optional: true },
     { custom: 'network' },
+    { path: 'mode', label: '模式 mode', type: 'select', optional: true, allowEmpty: true,
+      options: [['local','local 仅本机'],['shared','shared 仅下联'],['hybrid','hybrid 两者']],
+      desc: '一般不填：面板用 local.enable / shared.enable 控制角色。mode 仅在源码编辑器手写旧配置时参与判定；与 enable 不一致内核会拒绝启动' },
     { path: 'udp-timeout', label: 'UDP 超时(秒)', type: 'number', optional: true, placeholder: '内核默认 300，最小 5', desc: '可热更新：单独改它不重建入站，已建立的会话与热点客户端不会被打断' },
     { path: 'tc-priority', label: 'TC 优先级 tc-priority', type: 'number', optional: true, placeholder: '默认 1', desc: '默认 1：内核支持时经 TCX 挂载，否则 clsact；填其他值一律用 clsact 过滤器' },
     { path: 'bypass-rule-set', label: '绕行规则集', type: 'rulesetpick', optional: true, desc: '从已添加的规则集（rule-providers）中选择，命中的 CIDR 在内核里直接绕行。仅 behavior: ipcidr 的规则集会生效，其余被跳过；规则集内容自行更新无需重启内核' },
@@ -560,18 +561,20 @@ export function ebpfConfigWarnings(eb, cfg) {
   const local = blk('local'), shared = blk('shared');
   const arr = v => (Array.isArray(v) ? v.filter(x => x !== undefined && x !== null && x !== '') : []);
 
-  // enable 与 mode 并存 / 两个 enable 都关：内核两条明确的报错。
-  // 前者正常见不到——打开页面时 normalizeEbpfLegacy 已把 mode 换算掉；
-  // 只有在源码编辑器里手写回 mode 才会命中，所以照样留着。
-  if (roles.usesEnabled && roles.hasMode) {
-    out.push('同时写了 <code>mode</code> 和 <code>local.enable</code>/<code>shared.enable</code>：内核会报「mode cannot be combined with local.enable or shared.enable」并拒绝启动。本面板只用 <code>enable</code>，请删掉 <code>mode</code>。');
+  // 改版内核（liuran001 顶层 ebpf）的 normalizeModeWithEnabled 行为：mode 与
+  // local.enable/shared.enable 一致时共存、仅冲突才拒绝；顶层 enable:false 直接
+  // 停用整块。所以这里只提示真正会起不来或显然配错的情况。
+  if (roles.usesEnabled && roles.hasMode && roles.mode) {
+    const want = { local: [true, false], shared: [false, true], hybrid: [true, true] }[roles.mode];
+    if (want && ((localOn !== want[0]) || (sharedOn !== want[1]))) {
+      out.push('<code>mode</code> 与 <code>local.enable</code>/<code>shared.enable</code> 不一致：改版内核会拒绝启动。请删掉 <code>mode</code>（面板只用 enable 判定角色），或让两者一致。');
+    }
   }
-  // 两个角色都不开 = eBPF 停用（启用 TUN / TProxy 时模块就是这么写的）。
-  // 内核在 normalizeModeWithEnabled 这一步就返回错误并跳过该入站，后面的逐项校验根本
-  // 走不到，所以这里只说这一条，不再把保留下来的策略键当成错误一并报出来。
+  // 顶层 enable:false = 明确停用（内核不创建入站）；此时不报角色都关的问题。
+  const topOff = eb.enable === false;
   const bothOff = !localOn && !sharedOn;
-  if (bothOff) {
-    out.push('<code>local.enable</code> 与 <code>shared.enable</code> 都不是「开」：内核会报「local.enable or shared.enable must be enable」并跳过该入站，eBPF 不接管任何流量。启用 TUN / TProxy 时这是正常状态；要恢复 eBPF，把 local 或 shared 的开关打开即可（其余参数都还在）。');
+  if (bothOff && !topOff) {
+    out.push('<code>local.enable</code> 与 <code>shared.enable</code> 都不是「开」，且顶层 <code>enable</code> 未设为 false：内核会跳过该入站，eBPF 不接管任何流量。若是有意停用，请关掉顶层的「启用 eBPF」总开关；要启用则打开 local 或 shared（其余参数都还在）。');
   }
   if (mode !== null && !['local', 'shared', 'hybrid'].includes(mode)) {
     out.push(`残留的旧键 <code>mode: ${mode}</code> 不是 local / shared / hybrid，内核会以「unknown eBPF mode」拒绝启动。`);
@@ -637,17 +640,34 @@ export function ebpfConfigWarnings(eb, cfg) {
   return out;
 }
 
+// 找到（或迁移出）顶层 eBPF 对象。
+// 新版内核读写顶层 `ebpf:`；旧配置写在 listeners[].type=ebpf。读到旧条目时把它
+// 的内容搬到 state.cfg.ebpf 并从 listeners 里摘掉（保留其它入站），一次性迁移。
 function ebpfObj() {
+  const top = state.cfg.ebpf;
+  if (top && typeof top === 'object' && !Array.isArray(top)) return top;
   const l = state.cfg.listeners;
-  if (Array.isArray(l)) return l.find(x => x && x.type === 'ebpf') || null;
+  if (Array.isArray(l)) {
+    const i = l.findIndex(x => x && x.type === 'ebpf');
+    if (i >= 0) {
+      const legacy = l[i];
+      const obj = {};
+      Object.keys(legacy).forEach(k => { if (k !== 'name' && k !== 'type') obj[k] = legacy[k]; });
+      // 旧条目没有顶层 total enable：默认视为开启（旧内核靠角色开关决定启停）。
+      if (obj.enable === undefined) obj.enable = true;
+      l.splice(i, 1);
+      state.cfg.ebpf = obj;
+      markDirty();
+      return obj;
+    }
+  }
   return null;
 }
 function ensureEbpf() {
   let obj = ebpfObj();
   if (obj) return obj;
-  if (!Array.isArray(state.cfg.listeners) || !state.cfg.listeners) state.cfg.listeners = [];
   obj = EBPF_TPL();
-  state.cfg.listeners.push(obj);
+  state.cfg.ebpf = obj;
   markDirty();
   return obj;
 }
@@ -765,21 +785,22 @@ function inboundRemoveKeepText(idx) {
   return applyConfigDraft(r.text);
 }
 
-// 供 eBPF 页总开关、「启用 TUN」与 TProxy 关闭后的「选择接管方式」使用。
-// 启用：若无条目则模板新建；若角色全关则置 local.enable: true + shared.enable: true；
-// 关闭：置 local.enable: false + shared.enable: false —— 内核在 normalizeModeWithEnabled
-// 就会报 local.enable or shared.enable must be enable 并跳过该入站，eBPF 完全不接管；
-// 条目本身连同用户的全部参数原样留在文件里，重新启用只要把开关打回 true。
-// 全程不使用 # 文本注释，配置文件整洁且与源码编辑器完全自洽。
+// 供「启用 TUN」与 TProxy 关闭后的「选择接管方式」等外部流程使用（eBPF 卡片里的
+// 总开关/角色开关直接改顶层字段，不走这里）。
+// 启用：若无顶层 ebpf 块则模板新建；写 enable:true，并在角色全关时打开 local+shared。
+// 关闭：写顶层 enable:false —— 内核 ebpfSectionEnabled 直接不创建入站；同时把角色
+// 开关也置 false，兼容仍按角色判定的旧内核。全部参数原样保留，重新启用即打回 true。
 export function setEbpfEnabled(enabled, { bothRoles = false } = {}) {
   let eb = ebpfObj();
   if (enabled) {
     if (!eb) eb = ensureEbpf();
     if (!eb) return false;
+    if (set(eb, 'enable', true) === false) return false;
     if (bothRoles || (!ebpfRoles(eb).localOn && !ebpfRoles(eb).sharedOn)) return ebpfSetRoles(eb, true, true);
     return true;
   }
-  if (!eb) return true;                       // 没有条目＝已经是关闭
+  if (!eb) return true;                       // 没有块＝已经是关闭
+  if (set(eb, 'enable', false) === false) return false;
   return ebpfSetRoles(eb, false, false);
 }
 
@@ -893,24 +914,18 @@ function renderEbpfFields(eb, onRefresh, opts = {}) {
   };
 
   const renderMasterEnabledRow = () => {
-    const roles = ebpfRoles(eb);
-    // 如果两个模式中有任意一个模式关闭，总开关也同步关闭
-    const masterOn = roles.localOn && roles.sharedOn;
-    const desc = masterOn
-      ? '同时接管本机应用（local）与热点/共享网络（shared）流量'
-      : (!roles.localOn && !roles.sharedOn
-        ? '两个模式都已关闭 · 不接管流量'
-        : (roles.localOn
-          ? '已开启 local 模式（任一模式关闭则总开关保持关闭）'
-          : '已开启 shared 模式（任一模式关闭则总开关保持关闭）'));
+    // 顶层 enable = 内核级总开关（false 时整块不创建入站，参数保留）。
+    // 未写时内核默认开启；关闭写 false，开启写 true（与 tun.enable 同样是可持久化开关）。
+    const hasEnable = eb.enable !== undefined && eb.enable !== null;
+    const masterOn = hasEnable ? !!eb.enable : true;
+    const desc = '顶层 <code>enable</code> 总开关：关闭后整个 eBPF 入站不创建、不接管任何流量，所有参数原样保留；与下方 local/shared 角色开关分层（角色开关决定接管谁）。对应 <code>ebpf.enable</code>';
     return h('div', { class: 'f-row' },
-      h('div', { class: 'f-label' }, 'eBPF 入站总开关',
-        h('div', { class: 'f-desc', text: desc })),
+      h('div', { class: 'f-label' }, '启用 eBPF（总开关）',
+        h('div', { class: 'f-desc', html: desc })),
       h('div', { class: 'f-ctl' }, switchCtl(masterOn, (v) => {
-        if (eb.mode !== undefined) unset(eb, 'mode');
-        set(eb, 'local.enable', v);
-        set(eb, 'shared.enable', v);
-        // 仅修改监听器编辑草稿；提交到 state.cfg 时再标记重启，取消编辑不污染后续普通保存。
+        set(eb, 'enable', v);
+        requestTransparentModeOnSave('ebpf', v && (ebpfRoles(eb).localOn || ebpfRoles(eb).sharedOn));
+        requestServiceRestartOnSave();
         rerender();
         if (v) closeTunForEbpf();
       })));
@@ -933,7 +948,9 @@ function renderEbpfFields(eb, onRefresh, opts = {}) {
       h('div', { class: 'f-ctl' }, switchCtl(on, (v) => {
         if (eb.mode !== undefined) unset(eb, 'mode');
         set(eb, role + '.enable', v);
-        // 仅修改监听器编辑草稿；提交到 state.cfg 时再标记重启，取消编辑不污染后续普通保存。
+        const r = ebpfRoles(eb);
+        requestTransparentModeOnSave('ebpf', eb.enable !== false && (r.localOn || r.sharedOn));
+        requestServiceRestartOnSave();
         rerender();
         if (v) closeTunForEbpf();
       })));
@@ -1336,38 +1353,122 @@ function renderTunCard() {
   return c;
 }
 
+// eBPF 顶层配置卡：与 TUN 平级，位于 TUN 下方。形态仿 renderTunCard（默认折叠）。
+// 与 TUN 的差异：eBPF 需要角色开关/环境自检等专用控件（renderEbpfFields），
+// 且要在使用官方内核时给出明确提示。
+function renderEbpfCard(el) {
+  let open = false, c = null;
+  const body = h('div', { class: 'tun-fold-body' });
+  const toggle = createCollapseButton(false, () => setOpen(!open), 'eBPF 配置');
+  const setOpen = (v) => {
+    open = !!v;
+    if (c?.isConnected) animateCollapseBody(body, open);
+    else body.hidden = !open;
+    head.style.marginBottom = open ? '' : '0';
+    syncCollapseButton(toggle, open, 'eBPF 配置');
+  };
+  toggle.onclick = (e) => { e.stopPropagation(); setOpen(!open); };
+  const head = h('div', { class: 'card-head', style: 'cursor:pointer' },
+    h('h3', { text: 'eBPF' }), toggle);
+
+  let eb = ebpfObj();                       // 读到旧 listeners 格式时在此迁移到顶层
+  const isOfficialCore = !!state.status && state.status.core === 'official';
+  const warnBox = h('div', {});
+  const refreshWarns = () => {
+    warnBox.innerHTML = '';
+    if (!eb) return;
+    ebpfConfigWarnings(eb, state.cfg).forEach(w => warnBox.append(note(w, 'warn')));
+  };
+
+  if (isOfficialCore) {
+    body.append(note('⚠ 当前选择的是官方内核，不支持 eBPF 入站。请到「内核管理」切换到 liuran001 或 jieluojun 分支内核。', 'danger'));
+  }
+  body.append(note('基于 <b>liuran001/mihomo</b> 分支的顶层 <code>ebpf:</code> 透明代理入站（cgroup v2 + TC）。可实现<b>免 TUN</b> 的透明代理。详见 <a href="https://github.com/liuran001/mihomo/blob/Alpha/docs/ebpf-inbound.md" target="_blank">官方文档</a>。'));
+
+  if (!eb) {
+    // 尚无 ebpf 块：给一个「添加 eBPF 配置」按钮，点击后按模板创建并展开表单。
+    const addBtn = h('button', { class: 'btn sm pri', text: '＋ 添加 eBPF 配置', onclick: (e) => {
+      e.stopPropagation();
+      eb = ensureEbpf();
+      refreshWarns();
+      setOpen(true);
+      renderInbound(el);
+    } });
+    body.append(h('div', { class: 'empty', text: '尚未配置 eBPF 入站' }), addBtn);
+  } else {
+    normalizeEbpfLegacy(eb);
+    refreshWarns();
+    body.append(warnBox);
+    body.append(renderEbpfFields(eb, refreshWarns, {
+      tunOpen: () => tunInboundOn(state.cfg),
+      onTunEnable: () => { setTunListenerEnabled(false); if (get(state.cfg, 'tun.enable') && set(state.cfg, 'tun.enable', false) === false) return; },
+    }));
+    // 其他参数兜底：表单未覆盖的字段用 YAML 文本补充（与 eBPF 原编辑弹窗一致）。
+    const EBPF_SHOWN = new Set(['enable', 'mode', 'network', 'udp-timeout', 'tc-priority', 'bypass-rule-set',
+      'bypass-tun-direct', 'fakeip-icmp', 'local', 'shared']);
+    const rest = {};
+    Object.keys(eb).forEach(k => { if (!EBPF_SHOWN.has(k)) rest[k] = eb[k]; });
+    const advArea = h('textarea', { style: 'width:100%;font-family:ui-monospace,monospace;font-size:12px', placeholder: '其他参数（YAML）' });
+    if (Object.keys(rest).length) advArea.value = jsyaml.dump(rest, { lineWidth: -1 });
+    advArea.addEventListener('change', () => {
+      Object.keys(eb).forEach(k => { if (!EBPF_SHOWN.has(k)) delete eb[k]; });
+      const txt = advArea.value.trim();
+      if (txt) {
+        try {
+          const extra = jsyaml.load(txt) || {};
+          if (typeof extra !== 'object' || Array.isArray(extra)) throw new Error('需要是键值对象');
+          Object.assign(eb, extra);
+        } catch (e) { ntoast('其他参数 YAML 错误: ' + e.message, 3000); }
+      }
+      markDirty(eb);
+    });
+    body.append(h('div', { class: 'group-title', text: '其他参数（YAML，可选）' }),
+      h('div', { class: 'f-desc', style: 'margin-bottom:6px', text: '表单未覆盖的字段在此补充，保存时并入' }), advArea);
+  }
+
+  c = card();
+  c.append(head, body);
+  bindCollapsibleCard(c, head, body, toggle, () => setOpen(!open));
+  setOpen(false);
+  return c;
+}
+
 export function renderInbound(el) { return renderKeepScroll(() => renderInboundCore(el)); }
 function renderInboundCore(el) {
   renderSections(el, INBOUND_PORTS);
   el.append(renderTunCard());
-  el.prepend(note('入站三件套：<b>代理端口</b>（固定端口）/ <b>TUN</b>（系统级接管）/ <b>监听器</b>（追加入站，含 eBPF 与各类协议）。'));
-  const list = inArr();
+  el.append(renderEbpfCard(el));
+  el.prepend(note('入站三件套：<b>代理端口</b>（固定端口）/ <b>TUN</b>（系统级接管）/ <b>eBPF</b>（顶层 ebpf 块，内核级透明接管）/ <b>监听器</b>（追加入站）。'));
+  // eBPF 已提升为顶层 ebpf 块（见上方 eBPF 卡片），不再出现在监听器列表里。
+  // 这里用过滤后的下标映射回原 listeners 数组，兼容旧配置里尚未迁移的 ebpf 条目。
+  const all = inArr();
+  const pairs = all.map((l, i) => ({ l, i })).filter(p => !(p.l && p.l.type === 'ebpf'));
+  const list = pairs.map(p => p.l);
 
   // 统一为规则集合单卡样式
   const inCard = card();
   const addBtn = h('button', { class: 'btn sm pri', text: '＋ 添加监听器', onclick: () => {
     const t = deepClone(IN_TEMPLATES[IN_TYPES[0][0]]);
     delete t.name;
-    editInSheet(list.length, t, true);
+    editInSheet(pairs.length, t, true);
   } });
   inCard.append(h('div', { class: 'card-head' }, h('h3', { text: `${list.length} 个监听器` }), addBtn));
   if (!list.length) { inCard.append(h('div', { class: 'empty', text: '暂无监听器，点击右上角添加' })); }
   else {
-    list.forEach((l, i) => {
+    list.forEach((l, j) => {
       if (!l || typeof l !== 'object') return;
-      const detail = l.type === 'ebpf'
-        ? ebpfRoleSummary(l)
-        : `${l.listen || '0.0.0.0'}:${l.port ?? (l.ports || '')}${l.proxy ? ' → ' + l.proxy : ''}`;
+      const realIdx = pairs[j].i;
+      const detail = `${l.listen || '0.0.0.0'}:${l.port ?? (l.ports || '')}${l.proxy ? ' → ' + l.proxy : ''}`;
       inCard.append(h('div', { class: 'rule-item ep-row' },
         h('div', { class: 'ep-main' },
           h('div', { class: 'ep-title' },
-            h('span', { class: 'ep-name', text: l.name || '(未命名)' }), badge(l.type || '?', l.type === 'ebpf' ? 'p' : 'b')),
+            h('span', { class: 'ep-name', text: l.name || '(未命名)' }), badge(l.type || '?', 'b')),
           h('div', { class: 'ep-url', text: detail })),
         h('span', { class: 'ep-acts' },
-          h('button', { class: 'mini-btn', text: '✎', onclick: () => editInSheet(i, l, false) }),
+          h('button', { class: 'mini-btn', text: '✎', onclick: () => editInSheet(realIdx, l, false) }),
           h('button', { class: 'mini-btn', text: '×', onclick: () => {
             confirmSheet('删除监听器', `确定删除「${l.name || l.type || '监听器'}」？`, '删除', () => {
-              if (!inboundRemoveKeepText(i)) { list.splice(i, 1); setInboundList(list); markDirty(); }
+              if (!inboundRemoveKeepText(realIdx)) { all.splice(realIdx, 1); setInboundList(all); markDirty(); }
               requestServiceRestartOnSave();
               renderInbound(el);
             }, '取消', true);
@@ -1379,7 +1480,6 @@ function renderInboundCore(el) {
   function editInSheet(idx, obj, isNew) {
     const target = deepClone(obj);
     const oldName = isNew ? '' : obj.name;
-    if (target.type === 'ebpf') normalizeEbpfLegacy(target);
 
     const nameInput = h('input', { type: 'text', value: oldName || target.name || (isNew ? (target.type || '') + '-in' : ''), placeholder: '监听器名称（唯一），默认按协议生成，可修改', style: 'width:100%' });
     delete target.name;
@@ -1403,159 +1503,6 @@ function renderInboundCore(el) {
       protoNode = h('div', { class: 'kv', style: 'padding:2px 0 8px' }, h('span', { class: 'k', text: '协议类型' }), h('span', { class: 'v', text: target.type }));
     }
 
-    if (target.type === 'ebpf') {
-      const isOfficialCore = !!state.status && state.status.core === 'official';
-      const ebpfBox = h('div', {});
-      const warnBox = h('div', {});
-      let draftIsNew = isNew;
-      let draftIdx = idx;
-      let draftOldName = oldName;
-      let ebpfApplyBusy = false;
-      const refreshWarns = () => {
-        warnBox.innerHTML = '';
-        const warns = ebpfConfigWarnings(target, state.cfg);
-        warns.forEach(w => warnBox.append(note(w, 'warn')));
-      };
-      refreshWarns();
-
-      const ebpfShown = new Set(['name', 'type', 'local', 'shared', 'network', 'udp-timeout', 'tc-priority', 'bypass-rule-set', 'bypass-tun-direct', 'fakeip-icmp']);
-      const advArea = h('textarea', { style: 'width:100%;font-family:ui-monospace,monospace;font-size:12px', placeholder: '其他参数（YAML）' });
-      const rest = {};
-      Object.keys(target).forEach(k => { if (k !== 'type' && !ebpfShown.has(k)) rest[k] = target[k]; });
-      if (Object.keys(rest).length) advArea.value = jsyaml.dump(rest, { lineWidth: -1 });
-
-      const commitEbpfDraft = () => {
-        // 记录编辑前接管状态：普通 eBPF 参数只走常规热重载确认；只有新增/切换 local·shared 启停才强制重启。
-        const beforeRoles = draftIsNew ? { localOn: false, sharedOn: false } : ebpfRoles(obj);
-        const n = nameInput.value.trim();
-        if (!n) { ntoast('请填写名称'); return false; }
-        const adv = advArea.value.trim();
-        let extra = {};
-        if (adv) {
-          try { extra = jsyaml.load(adv) || {}; if (typeof extra !== 'object' || Array.isArray(extra)) throw new Error('需要是键值对象'); }
-          catch (e) { ntoast('其他参数 YAML 错误: ' + e.message, 3000); return false; }
-        }
-        Object.keys(target).forEach(k => { if (k !== 'type' && !ebpfShown.has(k)) delete target[k]; });
-        Object.assign(target, extra);
-        const cleanNulls = (o) => {
-          if (!o || typeof o !== 'object' || Array.isArray(o)) return;
-          for (const k of Object.keys(o)) {
-            if (o[k] === null || o[k] === undefined) delete o[k];
-            else if (typeof o[k] === 'object' && !Array.isArray(o[k])) cleanNulls(o[k]);
-          }
-        };
-        cleanNulls(target);
-        const arr = inArr();
-        let resolvedIdx = draftIdx;
-        if (!draftIsNew) {
-          const byName = arr.findIndex(x => x && x.name === draftOldName);
-          if (byName >= 0) resolvedIdx = byName;
-        }
-        if (arr.some((x, xi) => x && x.name === n && xi !== resolvedIdx && !(draftIsNew && xi === arr.length))) { ntoast('已存在同名监听器'); return false; }
-        const out = { name: n, type: 'ebpf' };
-        const order = ['network', 'udp-timeout', 'tc-priority', 'bypass-rule-set', 'bypass-tun-direct', 'fakeip-icmp', 'local', 'shared'];
-        order.forEach(k => {
-          if (target[k] !== undefined) out[k] = target[k];
-        });
-        Object.keys(target).forEach(k => {
-          if (k !== 'name' && k !== 'type' && !order.includes(k) && target[k] !== undefined) {
-            out[k] = target[k];
-          }
-        });
-        if (draftIsNew) {
-          arr.push(out);
-          draftIsNew = false;
-          draftIdx = arr.length - 1;
-        } else {
-          arr[resolvedIdx] = out;
-          draftIdx = resolvedIdx;
-        }
-        draftOldName = n;
-        state.cfg.listeners = arr;
-        if (markDirty() === false) return false;
-        const afterRoles = ebpfRoles(out);
-        if ((!beforeRoles.localOn && afterRoles.localOn) || (!beforeRoles.sharedOn && afterRoles.sharedOn)) {
-          requestTransparentModeOnSave('ebpf');
-        } else if (!afterRoles.localOn && !afterRoles.sharedOn) {
-          requestTransparentModeOnSave('ebpf', false);
-        }
-        if (beforeRoles.localOn !== afterRoles.localOn || beforeRoles.sharedOn !== afterRoles.sharedOn) {
-          requestServiceRestartOnSave();
-        }
-        return true;
-      };
-
-      const applyLiveEbpfEnable = () => {
-        const roles = ebpfRoles(target);
-        if (draftIsNew) return commitEbpfDraft();
-        const ls = Array.isArray(state.cfg.listeners) ? state.cfg.listeners : [];
-        const live = ls.find(x => x && x.type === 'ebpf' && x.name === draftOldName)
-          || ls.find(x => x && x.type === 'ebpf') || null;
-        if (!live) return commitEbpfDraft();
-        if (live.mode !== undefined && unset(live, 'mode') === false) return false;
-        if (set(live, 'local.enable', !!roles.localOn) === false) return false;
-        if (set(live, 'shared.enable', !!roles.sharedOn) === false) return false;
-        requestTransparentModeOnSave('ebpf', !!roles.localOn || !!roles.sharedOn);
-        requestServiceRestartOnSave();
-        return true;
-      };
-
-      const applyEbpfWithTunClosedToDraft = async () => {
-        if (ebpfApplyBusy) return;
-        ebpfApplyBusy = true;
-        setSaveBarSuppressed(true);
-        try {
-          try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
-          if (!setTunListenerEnabled(false)) {
-            ntoast('TUN 监听器未能关闭，未保存，请先检查配置源码', 3800);
-            return;
-          }
-          if (get(state.cfg, 'tun.enable') && set(state.cfg, 'tun.enable', false) === false) {
-            ntoast('TUN 未能关闭，未保存', 3800);
-            return;
-          }
-          if (!applyLiveEbpfEnable()) return;
-          // 只加入待保存草稿，不在这里落盘或重启；保存条由用户决定何时应用。
-          closeSheet();
-          renderInbound(el);
-          ntoast('已加入待保存：关闭 TUN 并启用 eBPF；点击“保存”后生效', 3800);
-        } finally {
-          setSaveBarSuppressed(false);
-          ebpfApplyBusy = false;
-        }
-      };
-
-      ebpfBox.append(
-        note(`基于 <b>liuran001/mihomo</b> 分支的 eBPF 透明代理入站（cgroup v2 + TC）。可实现<b>免 TUN</b> 的透明代理：按 UID/应用/用户精准分流、DNS 劫持。详见 <a href="https://github.com/liuran001/mihomo/blob/Alpha/docs/ebpf-inbound.md" target="_blank">官方文档</a>。`)
-      );
-      if (isOfficialCore) {
-        ebpfBox.append(note('⚠ 当前选择的是官方内核，不支持 eBPF 入站。请到「内核管理」切换到 liuran001 或 jieluojun 分支内核。', 'danger'));
-      }
-      ebpfBox.append(
-        warnBox,
-        renderEbpfFields(target, refreshWarns, {
-          tunOpen: () => tunInboundOn(state.cfg),
-          onTunEnable: () => { applyEbpfWithTunClosedToDraft(); },
-        }),
-        h('div', { class: 'group-title', text: '其他参数（YAML，可选）' }),
-        h('div', { class: 'f-desc', style: 'margin-bottom:6px', text: '表单未覆盖的字段在此补充，保存时并入' }),
-        advArea
-      );
-
-      const close = openSheet(isNew ? '新建监听器' : `编辑监听器 — ${oldName}`,
-        nameInput,
-        protoNode,
-        ebpfBox,
-        h('div', { style: 'display:flex;gap:10px;margin-top:12px' },
-          h('button', { class: 'btn block', text: '取消', onclick: () => close() }),
-          h('button', { class: 'btn block pri', text: '加入待保存', onclick: () => {
-            if (!commitEbpfDraft()) return;
-            close();
-            renderInbound(el);
-          } }))
-      );
-      return;
-    }
 
     const box = h('div', {});
     // 转发目标：改用选择项弹窗（DIRECT/REJECT/GLOBAL + 代理组 + 节点）

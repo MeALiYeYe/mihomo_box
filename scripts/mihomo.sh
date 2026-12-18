@@ -5497,6 +5497,35 @@ tun_hotspot_status() {
 # 不能再为它锁住系统 IPv6 协议栈。
 ebpf_listener_active() {
   [ -f "$CONFIG" ] || return 1
+  # 新版顶层 `ebpf:` 块优先：enable:false 直接停用；否则按 local/shared.enable 或 mode 判角色。
+  if awk '
+    function indof(s) { if (match(s, /[^ \t]/)) return RSTART - 1; return -1 }
+    function boolof(s,   v) { if (!match(s, /enable(d)?:[ \t]*/)) return -1; v = substr(s, RSTART + RLENGTH); sub(/[ \t]*[,}#].*$/, "", v); sub(/[ \t]+$/, "", v); if (v == "true") return 1; if (v == "false") return 0; return -1 }
+    /^[^ \t#]/ { inblk = ($1 == "ebpf:"); if (inblk) { seen = 1; le = -1; se = -1; li = -1; si = -1; topoff = 0; mode = "" }; base = -1; role = ""; next }
+    inblk && !/^[ \t]*#/ {
+      ind = indof($0)
+      if (base < 0) base = ind
+      if (ind == base) {
+        role = ""
+        if ($0 ~ /^[ \t]*enable(d)?:/) { v = boolof($0); if (v == 0) topoff = 1 }
+        else if ($0 ~ /^[ \t]*mode:/) { mode = $0; sub(/^[ \t]*mode:[ \t]*/, "", mode); sub(/[ \t]*#.*$/, "", mode); gsub(/["\047]/, "", mode) }
+        else if ($0 ~ /^[ \t]*local:/) { role = "local"; if ($0 ~ /enable(d)?:/) { v = boolof($0); le = v } }
+        else if ($0 ~ /^[ \t]*shared:/) { role = "shared"; if ($0 ~ /enable(d)?:/) { v = boolof($0); se = v } }
+      } else if (role != "" && ind > base && $0 ~ /^[ \t]*enable(d)?:/) {
+        v = boolof($0)
+        if (role == "local") le = v; else se = v
+      }
+      next
+    }
+    END {
+      if (!seen) exit 1                      # 没有顶层 ebpf 块 → 交给旧 listeners 逻辑
+      if (topoff) exit 1
+      if (le >= 0 || se >= 0) exit((le == 1 || se == 1) ? 0 : 1)
+      if (mode == "" || mode == "local" || mode == "shared" || mode == "hybrid") exit 0
+      exit 1
+    }
+  ' "$CONFIG" 2>/dev/null; then return 0; fi
+  # 顶层块不存在/停用 → 再按旧 listeners 写法判断（兼容未迁移的配置）
   awk '
     function indof(s) { if (match(s, /[^ \t]/)) return RSTART - 1; return -1 }
     function keycol(s) { if (match(s, /^[ \t]*-[ \t]+/)) return RLENGTH; return indof(s) }
@@ -5580,6 +5609,37 @@ ebpf_listener_active() {
 # 角色 ipv6 字段语义与内核一致：写了 true/false 按字段（false 优先于默认），没写默认 true。
 ebpf_ipv6_redirect_needed() {
   [ -f "$CONFIG" ] || return 1
+  # 顶层 `ebpf:` 块优先：enable:false 不需要 v6 路由；否则按启用角色的 ipv6 字段判定
+  # （写了按值，没写默认 true；local 需启用、shared 需启用，判据同内核 requiresIPv6Redirect）。
+  if awk '
+    function indof(s) { if (match(s, /[^ \t]/)) return RSTART - 1; return -1 }
+    function boolof(s,   v) { if (!match(s, /(enable(d)?|ipv6):[ \t]*/)) return -1; v = substr(s, RSTART + RLENGTH); sub(/[ \t]*[,}#].*$/, "", v); sub(/[ \t]+$/, "", v); if (v == "true") return 1; if (v == "false") return 0; return -1 }
+    function fieldval(s, key,   v) { if (!match(s, key ":[ \t]*")) return -1; v = substr(s, RSTART + RLENGTH); sub(/[ \t]*[,}#].*$/, "", v); sub(/[ \t]+$/, "", v); gsub(/["\047]/, "", v); if (v == "true") return 1; if (v == "false") return 0; return -1 }
+    /^[^ \t#]/ { inblk = ($1 == "ebpf:"); if (inblk) { seen = 1; le = -1; se = -1; li = -1; si = -1; topoff = 0; mode = "" }; base = -1; role = ""; next }
+    inblk && !/^[ \t]*#/ {
+      ind = indof($0)
+      if (base < 0) base = ind
+      if (ind == base) {
+        role = ""
+        if ($0 ~ /^[ \t]*enable(d)?:/) { if (fieldval($0, "enable") == 0) topoff = 1 }
+        else if ($0 ~ /^[ \t]*mode:/) { mode = $0; sub(/^[ \t]*mode:[ \t]*/, "", mode); sub(/[ \t]*#.*$/, "", mode); gsub(/["\047]/, "", mode) }
+        else if ($0 ~ /^[ \t]*local:/) role = "local"
+        else if ($0 ~ /^[ \t]*shared:/) role = "shared"
+      } else if (role != "" && ind > base) {
+        if ($0 ~ /^[ \t]*enable(d)?:/) { v = fieldval($0, "enable"); if (v < 0) v = fieldval($0, "enabled"); if (role == "local") le = v; else se = v }
+        else if ($0 ~ /^[ \t]*ipv6:/) { v = fieldval($0, "ipv6"); if (role == "local") li = v; else si = v }
+      }
+      next
+    }
+    END {
+      if (!seen || topoff) exit 1
+      if (le < 0) le = (mode == "" || mode == "local" || mode == "hybrid") ? 1 : (mode == "shared" ? 0 : 1)
+      if (se < 0) se = (mode == "shared" || mode == "hybrid") ? 1 : 0
+      if (li < 0) li = 1
+      if (si < 0) si = 1
+      exit(((le == 1 && li == 1) || (se == 1 && si == 1)) ? 0 : 1)
+    }
+  ' "$CONFIG" 2>/dev/null; then return 0; fi
   awk '
     function indof(s) { if (match(s, /[^ \t]/)) return RSTART - 1; return -1 }
     function keycol(s) { if (match(s, /^[ \t]*-[ \t]+/)) return RLENGTH; return indof(s) }
@@ -8691,6 +8751,60 @@ cfg_uncomment_tun_listeners() {
 cfg_ebpf_set_enabled() {
   _ce_want=$1
   case "$_ce_want" in true|false) ;; *) echo 0; return 1 ;; esac
+  # 顶层 `ebpf:` 块优先：改顶层 enable + local/shared.enable。返回改动块数(1)。
+  # 顶层块不存在时落到下面的旧 listeners 处理。
+  if grep -q '^ebpf:[ \t]*\(#.*\)\?$' "$CONFIG" 2>/dev/null; then
+    awk -v want="$_ce_want" '
+      { lines[NR] = $0 }
+      /^ebpf:[ \t]*(#.*)?$/ { seen = NR; inblk = 1; base = 2; next }
+      inblk && /^[^ \t#]/ { inblk = 0 }
+      inblk {
+        line = lines[NR]
+        match(line, /^[ \t]*/); ind = RLENGTH
+        if (ind == base) {
+          if (line ~ /^[ \t]*enable(d)?:/) topat = NR
+          else if (line ~ /^[ \t]*local:/) { lat = NR; lenat = 0; subrole = "local" }
+          else if (line ~ /^[ \t]*shared:/) { sat = NR; senat = 0; subrole = "shared" }
+          else subrole = ""
+        } else if (ind > base && subrole != "") {
+          if (line ~ /^[ \t]*enable(d)?:/) {
+            if (subrole == "local") lenat = NR; else senat = NR
+          }
+        }
+      }
+      END {
+        if (!seen) exit 0
+        if (topat > 0) {
+          line = lines[topat]
+          sub(/(enable(d)?:[ \t]*)[^ \t#]*/, "enable: " want, line)
+          match(line, /^[ \t]*/); pre = substr(line, 1, RLENGTH)
+          lines[topat] = pre "enable: " want
+        } else {
+          # 没有顶层 enable：补在 ebpf: 行之后
+          for (i = NR; i >= seen + 1; i--) lines[i + 1] = lines[i]
+          lines[seen + 1] = "  enable: " want
+          NR++
+          if (lat > 0) lat++; if (sat > 0) sat++
+          if (lenat > 0) lenat++; if (senat > 0) senat++
+        }
+        if (lat > 0) {
+          if (lenat > 0) { line = lines[lenat]; sub(/^[ \t]*/, "", line); match(lines[lenat], /^[ \t]*/); lines[lenat] = substr(lines[lenat], 1, RLENGTH) "enable: " want }
+          else { for (i = NR; i >= lat + 1; i--) lines[i + 1] = lines[i]; lines[lat + 1] = "    enable: " want; NR++ }
+        }
+        if (sat > 0) {
+          if (senat > 0) { match(lines[senat], /^[ \t]*/); lines[senat] = substr(lines[senat], 1, RLENGTH) "enable: " want }
+          else { for (i = NR; i >= sat + 1; i--) lines[i + 1] = lines[i]; lines[sat + 1] = "    enable: " want; NR++ }
+        }
+        for (i = 1; i <= NR; i++) print lines[i]
+        print "EBCNT:1"
+      }
+    ' "$CONFIG" > "$RUNDIR/_tp_ebpf_top.tmp" 2>/dev/null \
+      && grep -v '^EBCNT:' "$RUNDIR/_tp_ebpf_top.tmp" > "$RUNDIR/_tp_ebpf_top2.tmp" 2>/dev/null \
+      && cat "$RUNDIR/_tp_ebpf_top2.tmp" > "$CONFIG" 2>/dev/null
+    rm -f "$RUNDIR/_tp_ebpf_top.tmp" "$RUNDIR/_tp_ebpf_top2.tmp"
+    echo 1
+    return 0
+  fi
   awk -v want="$_ce_want" '
     function indof(s) { if (match(s, /[^ \t]/)) return RSTART - 1; return -1 }
     # 键所在列与键文本：条目首行 `- name: x` 的键在破折号之后
@@ -9016,6 +9130,31 @@ cfg_ipv6_set_all() {
       if (efrom >= 0) entryemit(efrom, ln)
       else for (i = 1; i <= ln; i++) emit(L[i])
     }
+    # 顶层 ebpf 块（from..to）：把 local/shared 角色块里的 ipv6 设为 want。
+    # 角色块存在才动（与旧 listeners 语义一致）；块式里已有的 ipv6 行就地改值。
+    function topEbpfBlock(from, to,   i, l, base, role, kt) {
+      base = -1
+      for (i = from; i <= to; i++) {
+        l = lines[i]
+        if (l ~ /^[ \t]*$/ || l ~ /^[ \t]*#/) continue
+        base = indof(l); break
+      }
+      if (base < 0) base = 2
+      role = ""
+      for (i = from; i <= to; i++) {
+        l = lines[i]
+        if (l ~ /^[ \t]*#/) { emit(l); continue }
+        if (indof(l) == base) {
+          kt = keytext(l)
+          if (kt ~ /^local:/) role = "local"
+          else if (kt ~ /^shared:/) role = "shared"
+          else role = ""
+          emit(l)
+        } else if (role != "" && l ~ /^[ \t]*ipv6:/) {
+          emit(setbval(l, "ipv6", want)); chg++
+        } else emit(l)
+      }
+    }
     { lines[++n] = $0 }
     END {
       hastop = 0
@@ -9064,6 +9203,18 @@ cfg_ipv6_set_all() {
               while (j <= n && !(indof(lines[j]) == 0 && lines[j] !~ /^[ \t]*#/ && keytext(lines[j]) != "")) j++
               emit(l)
               listenersblock(i + 1, j - 1)
+              i = j - 1
+              continue
+            }
+            emit(l); continue
+          }
+          if (kt ~ /^ebpf:/) {
+            rest = substr(kt, 6); sub(/^[ \t]+/, "", rest)
+            if (rest == "" || rest ~ /^#/) {
+              j = i + 1
+              while (j <= n && !(indof(lines[j]) == 0 && lines[j] !~ /^[ \t]*#/ && keytext(lines[j]) != "")) j++
+              emit(l)
+              topEbpfBlock(i + 1, j - 1)
               i = j - 1
               continue
             }

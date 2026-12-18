@@ -1096,12 +1096,13 @@ function configTransparentModeEnabled(mode) {
   if (mode === 'tproxy') return true; // 后端检测端口与能力，不能仅依赖前端配置猜测。
   if (mode === 'tun') return state.cfg?.tun?.enable === true || listeners.some(x => x?.type === 'tun');
   if (mode !== 'ebpf') return false;
-  return listeners.some(x => {
-    if (x?.type !== 'ebpf') return false;
-    const local = x.local?.enable ?? x.local?.enabled, shared = x.shared?.enable ?? x.shared?.enabled;
-    if (local != null || shared != null) return local === true || shared === true;
-    return ['local', 'shared', 'hybrid'].includes(String(x.mode || 'local'));
-  });
+  // eBPF 已提升为顶层 ebpf 块；顶层 enable:false = 停用。兼容旧 listeners 写法。
+  let eb = state.cfg?.ebpf;
+  if (!eb) eb = listeners.find(x => x?.type === 'ebpf');
+  if (!eb || eb.enable === false) return false;
+  const local = eb.local?.enable ?? eb.local?.enabled, shared = eb.shared?.enable ?? eb.shared?.enabled;
+  if (local != null || shared != null) return local === true || shared === true;
+  return ['local', 'shared', 'hybrid'].includes(String(eb.mode || 'local'));
 }
 let pendingTransparentMode = null;
 export function requestTransparentModeOnSave(mode, enabled = true) {
@@ -3081,7 +3082,8 @@ export const OFFICIAL_INNER_ORDER = {
     'sniff', 'force-domain', 'skip-domain', 'sniff-dns-mapping', 'port-whitelist'
   ],
   'ebpf': [
-    'redirect-to-tun', 'auto-redir', 'local', 'shared'
+    'enable', 'mode', 'network', 'udp-timeout', 'tc-priority', 'bypass-rule-set',
+    'bypass-tun-direct', 'fakeip-icmp', 'local', 'shared'
   ],
   'ntp': [
     'enable', 'server', 'port', 'interval', 'lookup-interface'

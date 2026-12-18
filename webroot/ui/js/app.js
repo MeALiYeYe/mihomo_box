@@ -442,7 +442,9 @@ function showTransparentModePicker() {
     setSaveBarSuppressed(true);
     try {
       // 先切 eBPF，再改 tun.enable：setEbpfEnabled() 可能重解析源码，顺序反过来会覆盖 tun 草稿。
-      if (!setEbpfEnabled(mode === 'ebpf')) {
+      // 与主页「接管方式」完全同一套：eBPF 走顶层 ebpf.enable + local/shared.enable，
+      // bothRoles 保证从 TUN 切过来时两个角色都真正启用（不再读写 listeners[].type=ebpf）。
+      if (!setEbpfEnabled(mode === 'ebpf', { bothRoles: mode === 'ebpf' })) {
         uiToast('eBPF 配置未能切换，已保留当前配置', 3600);
         return;
       }
@@ -452,6 +454,9 @@ function showTransparentModePicker() {
         return;
       }
       if (get(state.cfg, 'tun.enable') !== wantTun) set(state.cfg, 'tun.enable', wantTun);
+      // 与主页一致地标记本次保存为透明模式切换：确保按 mode 重启内核（restart <mode>），
+      // 后端 prepare_proxy_mode 用顶层配置判定接管方式，避免「配置对但选择回滚」。
+      requestTransparentModeOnSave(mode);
       close();
       uiToast(mode === 'tun' ? '正在保存 TUN 配置并重启服务…' : '正在保存 eBPF 配置并重启服务…', 3000);
       beginOpToast();
@@ -3041,8 +3046,11 @@ function configuredProxyModeLabel(cfg) {
   const on = v => v === true || v === 'true' || v === 1 || v === '1';
   const ls = Array.isArray(cfg?.listeners) ? cfg.listeners : [];
   const tunOn = on(cfg?.tun?.enable) || ls.some(x => x?.type === 'tun');
-  const ebpfOn = ls.some(x => x?.type === 'ebpf' && (() => {
-    const r = ebpfRoles(x); return r.localOn || r.sharedOn;
+  // eBPF 已提升为顶层 ebpf 块；顶层 enable:false 视为关闭。兼容旧 listeners 写法。
+  let eb = cfg?.ebpf;
+  if (!eb && Array.isArray(ls)) eb = ls.find(x => x?.type === 'ebpf');
+  const ebpfOn = !!(eb && eb.enable !== false && (() => {
+    const r = ebpfRoles(eb); return r.localOn || r.sharedOn;
   })());
   if (tunOn && ebpfOn) return 'tun/ebpf';
   return tunOn ? 'tun' : ebpfOn ? 'ebpf' : '无';

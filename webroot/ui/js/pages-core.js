@@ -477,7 +477,9 @@ export function renderCore(el) {
     if (key !== 'official') return '';
     const problems = [];
     if ((state.cfg['proxy-groups'] || []).some(g => g?.type === 'smart')) problems.push('配置含 Smart 策略组，官方内核不支持');
-    if ((state.cfg.listeners || []).some(l => l?.type === 'ebpf')) problems.push('配置启用了 eBPF 入站，官方内核不支持');
+    const ebOn = !!(state.cfg.ebpf && state.cfg.ebpf.enable !== false)
+      || (state.cfg.listeners || []).some(l => l?.type === 'ebpf');
+    if (ebOn) problems.push('配置启用了 eBPF 入站，官方内核不支持');
     return problems.join('；');
   }
 
