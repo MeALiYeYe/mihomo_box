@@ -33,7 +33,9 @@ set -e
 cd "$(dirname "$0")"
 
 # —— GitHub 仓库配置（换仓库/分支只改这两行：updateJson 与 update.json 链接自动跟随）——
-GITHUB_REPO="jieluojun/mihomo_box"
+# Actions 会自动注入 GITHUB_REPOSITORY=owner/repo；fork 打包时指向 fork 自己的
+# Release，避免 OpenWrt 端按 update.json 拉到上游的旧包。本地/上游构建回退到上游。
+GITHUB_REPO="${GITHUB_REPOSITORY:-jieluojun/mihomo_box}"
 GITHUB_BRANCH="main"
 CHANGELOG_TEXT="${1:-}"
 

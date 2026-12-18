@@ -2,8 +2,8 @@
 # ============================================================
 # Mihomo Box · OpenWrt 一键安装 / 卸载（OpenWrt 21.02+ 及 ImmortalWrt 等衍生版）
 #
-#   在线安装  curl -fsSL --connect-timeout 10 --max-time 60 https://v6.gh-proxy.org/https://raw.githubusercontent.com/jieluojun/mihomo_box/main/mihomo-box-openwrt-install.sh | sh
-#   在线卸载  curl -fsSL --connect-timeout 10 --max-time 60 https://v6.gh-proxy.org/https://raw.githubusercontent.com/jieluojun/mihomo_box/main/mihomo-box-openwrt-install.sh | sh -s -- uninstall
+#   在线安装  curl -fsSL --connect-timeout 10 --max-time 60 https://v6.gh-proxy.org/https://raw.githubusercontent.com/MeALiYeYe/mihomo_box/main/mihomo-box-openwrt-install.sh | sh
+#   在线卸载  curl -fsSL --connect-timeout 10 --max-time 60 https://v6.gh-proxy.org/https://raw.githubusercontent.com/MeALiYeYe/mihomo_box/main/mihomo-box-openwrt-install.sh | sh -s -- uninstall
 #   离线安装  sh mihomo-box-openwrt-install.sh --zip mihomo-box-<版本>.zip
 #   离线卸载  sh /etc/mihomo_box/uninstall-openwrt.sh
 #   可选参数  --no-start   安装后不启动服务
@@ -22,7 +22,7 @@
 # ============================================================
 
 # ---------- 可覆盖常量（测试 / 定制用） ----------
-REPO="${MIHOMO_BOX_REPO:-jieluojun/mihomo_box}"
+REPO="${MIHOMO_BOX_REPO:-MeALiYeYe/mihomo_box}"
 INSTALL_DIR="${MIHOMO_BOX_DIR:-/etc/mihomo_box}"
 INITD="${MIHOMO_BOX_INITD:-/etc/init.d/mihomo_box}"
 COMPAT_DIR="${MIHOMO_BOX_COMPAT:-/usr/sbin}"          # 兼容垫片落点（在 CGI / init 的 PATH 内）
