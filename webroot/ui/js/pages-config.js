@@ -175,6 +175,7 @@ const GENERAL_SECTIONS = [
     { path: 'geox-url.geosite', label: 'GeoSite 下载地址', type: 'text', optional: true },
     { path: 'geox-url.mmdb', label: 'GeoIP MMDB 下载地址', type: 'text', optional: true },
     { path: 'geox-url.asn', label: 'ASN 数据库地址', type: 'text', optional: true },
+    { path: 'geox-url.bundle', label: 'Bundle 压缩包下载地址', type: 'text', optional: true, desc: 'BundleMRS.7z（供 path-in-bundle 规则 provider 解压使用），留空则用内核默认值' },
     { path: 'geo-auto-update', label: 'Geo 数据自动更新', type: 'bool', optional: true },
     { path: 'geo-update-interval', label: '更新间隔(小时)', type: 'number', optional: true },
     { path: 'geosite-matcher', label: 'GeoSite 匹配器', type: 'select', allowEmpty: true, options: [['succinct','succinct(默认)'],['mph','mph(hybrid)']] },
