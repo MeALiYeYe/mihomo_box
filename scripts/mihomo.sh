@@ -2305,40 +2305,48 @@ _geo_run() {
     exit 1
   fi
   # 从配置 geox-url 拿地址，缺省走 jsdelivr 官方源
-  geoip=$(grep -A4 'geox-url' "$CONFIG" 2>/dev/null | grep 'geoip:' | head -1 | sed -E 's/.*geoip: *"?//; s/"$//')
-  geosite=$(grep -A4 'geox-url' "$CONFIG" 2>/dev/null | grep 'geosite:' | head -1 | sed -E 's/.*geosite: *"?//; s/"$//')
-  mmdb=$(grep -A4 'geox-url' "$CONFIG" 2>/dev/null | grep 'mmdb:' | head -1 | sed -E 's/.*mmdb: *"?//; s/"$//')
+  # bundle 是 geox-url 里第 5 个字段（geoip/geosite/mmdb/asn/bundle），grep 窗口取 -A8 才能覆盖到
+  geoip=$(grep -A8 'geox-url' "$CONFIG" 2>/dev/null | grep 'geoip:' | head -1 | sed -E 's/.*geoip: *"?//; s/"$//')
+  geosite=$(grep -A8 'geox-url' "$CONFIG" 2>/dev/null | grep 'geosite:' | head -1 | sed -E 's/.*geosite: *"?//; s/"$//')
+  mmdb=$(grep -A8 'geox-url' "$CONFIG" 2>/dev/null | grep 'mmdb:' | head -1 | sed -E 's/.*mmdb: *"?//; s/"$//')
+  bundle=$(grep -A8 'geox-url' "$CONFIG" 2>/dev/null | grep 'bundle:' | head -1 | sed -E 's/.*bundle: *"?//; s/"$//')
   [ -z "$geoip" ] && geoip="https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
   [ -z "$geosite" ] && geosite="https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
   [ -z "$mmdb" ] && mmdb="https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb"
+  [ -z "$bundle" ] && bundle="https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/BundleMRS.7z"
   _go_fail=""
   _go_found=0
   _go_cleaned=0
   # 不使用持久化的 .geo_hash 缓存；每次均直接计算本地文件哈希，
   # 避免文件被外部修改后仍因旧缓存而误判为最新版。
   rm -f "$WORKDIR/.geo_hash"
-  # 三个远程 hash 并行抓取（各自走镜像回退）：之前逐个文件顺序「探测→下载→探测→下载…」，
-  # 三个 hash 串行要等三轮，这里一轮并行压成「只等最慢的那一次」。抓不到就放弃比对
+  # 四个远程 hash 并行抓取（各自走镜像回退）：之前逐个文件顺序「探测→下载→探测→下载…」，
+  # 四个 hash 串行要等四轮，这里一轮并行压成「只等最慢的那一次」。抓不到就放弃比对
   # 直接下载（不误报最新），宁可重下也不让「开始下载」干等。
   _fh_out1="$RUNDIR/geo_download.$$.h1o.tmp"
   _fh_out2="$RUNDIR/geo_download.$$.h2o.tmp"
   _fh_out3="$RUNDIR/geo_download.$$.h3o.tmp"
+  _fh_out4="$RUNDIR/geo_download.$$.h4o.tmp"
   _fh_r1="$RUNDIR/geo_download.$$.h1r.tmp"
   _fh_r2="$RUNDIR/geo_download.$$.h2r.tmp"
   _fh_r3="$RUNDIR/geo_download.$$.h3r.tmp"
+  _fh_r4="$RUNDIR/geo_download.$$.h4r.tmp"
   _go_sp1="geoip.metadb $mmdb"
   _go_sp2="geoip.dat $geoip"
   _go_sp3="geosite.dat $geosite"
+  _go_sp4="BundleMRS.7z $bundle"
   fetch_geo_hash "$mmdb" "$_fh_out1" nopid > "$_fh_r1" &
   _go_hp1=$!
   fetch_geo_hash "$geoip" "$_fh_out2" nopid > "$_fh_r2" &
   _go_hp2=$!
   fetch_geo_hash "$geosite" "$_fh_out3" nopid > "$_fh_r3" &
   _go_hp3=$!
-  # 三个并发抓取 pid 全部登记，取消时能一次性精确杀掉（空格分隔，kill 接受多 pid）
-  echo "$_go_hp1 $_go_hp2 $_go_hp3" > "$GEO_FETCH_PID" 2>/dev/null
-  _fh_h1=""; _fh_h2=""; _fh_h3=""
-  for _go_hpid in "$_go_hp1" "$_go_hp2" "$_go_hp3"; do
+  fetch_geo_hash "$bundle" "$_fh_out4" nopid > "$_fh_r4" &
+  _go_hp4=$!
+  # 四个并发抓取 pid 全部登记，取消时能一次性精确杀掉（空格分隔，kill 接受多 pid）
+  echo "$_go_hp1 $_go_hp2 $_go_hp3 $_go_hp4" > "$GEO_FETCH_PID" 2>/dev/null
+  _fh_h1=""; _fh_h2=""; _fh_h3=""; _fh_h4=""
+  for _go_hpid in "$_go_hp1" "$_go_hp2" "$_go_hp3" "$_go_hp4"; do
     while kill -0 "$_go_hpid" 2>/dev/null; do sleep 1; done
     wait "$_go_hpid" 2>/dev/null
   done
@@ -2346,10 +2354,11 @@ _geo_run() {
   _fh_h1=$(cat "$_fh_r1" 2>/dev/null)
   _fh_h2=$(cat "$_fh_r2" 2>/dev/null)
   _fh_h3=$(cat "$_fh_r3" 2>/dev/null)
-  rm -f "$_fh_r1" "$_fh_r2" "$_fh_r3" "$_fh_out1" "$_fh_out2" "$_fh_out3"
+  _fh_h4=$(cat "$_fh_r4" 2>/dev/null)
+  rm -f "$_fh_r1" "$_fh_r2" "$_fh_r3" "$_fh_r4" "$_fh_out1" "$_fh_out2" "$_fh_out3" "$_fh_out4"
   _go_idx=0
   # 注：分隔符用空格而非 |——mksh 把 pattern 里的 | 当作"或"，%%|* 会 strip 掉整个串
-  for _go_spec in "$_go_sp1" "$_go_sp2" "$_go_sp3"; do
+  for _go_spec in "$_go_sp1" "$_go_sp2" "$_go_sp3" "$_go_sp4"; do
     _go_name=${_go_spec%% *}; _go_url=${_go_spec#* }
     _go_tmp="$RUNDIR/geo_download.$$.${_go_name}.tmp"
     _go_idx=$((_go_idx + 1))
@@ -2358,6 +2367,7 @@ _geo_run() {
       geoip.metadb) _go_hash=$_fh_h1 ;;
       geoip.dat)    _go_hash=$_fh_h2 ;;
       geosite.dat)  _go_hash=$_fh_h3 ;;
+      BundleMRS.7z) _go_hash=$_fh_h4 ;;
     esac
     # 每次从本地文件直接计算 sha256，不信任任何旧缓存。
     _go_local=""
@@ -2370,14 +2380,14 @@ _geo_run() {
     if [ -n "$_go_hash" ] && [ -n "$_go_local" ] && [ "$_go_hash" = "$_go_local" ]; then
       _go_found=$((_go_found + 1))
       echo "最新: $_go_name（sha256=$_go_hash 与本地一致，跳过下载）" >> "$GEO_LOG"
-      geo_emit "downloading" "$(($_go_idx * 100 / 3))" "$_go_base" 0 "$_go_name ($_go_idx/3) · 已是最新" ""
+      geo_emit "downloading" "$(($_go_idx * 100 / 4))" "$_go_base" 0 "$_go_name ($_go_idx/4) · 已是最新" ""
       continue
     fi
     # 孤儿清扫只跑一次、且只在这真正要下载的第一刻：/proc 扫描慢，不能躺
     # 在开局，也不能在「已是最新」路径上白跑。
     [ "$_go_cleaned" = "1" ] || { kill_stale_fetchers; _go_cleaned=1; }
-    echo "下载 [$_go_name] ($_go_idx/3) $_go_url" >> "$GEO_LOG"
-    if _geo_one "$_go_url" "$_go_tmp" "$_go_name ($_go_idx/3)" "$(((_go_idx - 1) * 100 / 3))" \
+    echo "下载 [$_go_name] ($_go_idx/4) $_go_url" >> "$GEO_LOG"
+    if _geo_one "$_go_url" "$_go_tmp" "$_go_name ($_go_idx/4)" "$(((_go_idx - 1) * 100 / 4))" \
        && mv "$_go_tmp" "$WORKDIR/$_go_name" 2>/dev/null; then
       if [ -n "$_go_hash" ]; then
         _go_local=$(sha256_of "$_go_final")
@@ -2396,13 +2406,13 @@ _geo_run() {
       echo "ERR: $_go_name" >> "$GEO_LOG"
       _go_fail="$_go_fail $_go_name"
     fi
-    geo_emit "downloading" "$(($_go_idx * 100 / 3))" "$_go_base" 0 "" ""
+    geo_emit "downloading" "$(($_go_idx * 100 / 4))" "$_go_base" 0 "" ""
   done
-  # 三个文件全部「哈希一致跳 download」→ 界面显示「已是最新，无需更新」。
+  # 四个文件全部「哈希一致跳 download」→ 界面显示「已是最新，无需更新」。
   # 必须先于 done 分支判断：全最新时 _go_fail 也必然为空，否则会误报成 done。
-  if [ "$_go_found" = "3" ]; then
+  if [ "$_go_found" = "4" ]; then
     geo_emit "uptodate" 100 "$_go_base" 0 "" ""
-    echo "OK: Geo 数据已是最新（3 个文件哈希一致，无需下载）" >> "$GEO_LOG"
+    echo "OK: Geo 数据已是最新（4 个文件哈希一致，无需下载）" >> "$GEO_LOG"
     rm -f "$GEO_PID"
     exit 0
   fi

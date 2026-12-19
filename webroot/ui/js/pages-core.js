@@ -413,8 +413,8 @@ export function renderCore(el) {
   geo.append(
     h('div', { class: 'card-head' }, h('h3', { text: 'GEO' })),
     h('div', { style: 'font-size:13px;color:var(--text-2);line-height:1.55' },
-      '预下载 geoip / geosite / mmdb',
-      h('div', { style: 'font:inherit;color:inherit', text: '启动时不会自动下载，需要 Geo 时在此手动获取；文件保存在工作目录' })),
+      '预下载 geoip / geosite / mmdb / bundle（BundleMRS.7z）',
+      h('div', { style: 'font:inherit;color:inherit', text: '启动时不会自动下载，需要 Geo 时在此手动获取；文件保存在工作目录（含 path-in-bundle 用的 BundleMRS.7z）' })),
     h('div', { style: 'margin-top:10px' }, geoBtn));
   el.append(geo);
 
